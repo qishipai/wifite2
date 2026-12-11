@@ -116,19 +116,26 @@ class TestEvilTwinApConfig(unittest.TestCase):
                 patch('wifite.tools.airmon.Airmon.put_interface_down'), \
                 patch('wifite.tools.airmon.Airmon.put_interface_up'), \
                 patch('wifite.tools.airmon.Airmon.set_interface_mode',
-                      return_value=True):
+                      return_value=True), \
+                patch('wifite.util.interface_manager.'
+                      'InterfaceManager.claim_interface',
+                      return_value=True) as claim, \
+                patch('wifite.tools.ip.Ip.get_mac',
+                      return_value='AA:BB:CC:DD:EE:FF'):
             result = attack._configure_ap_interface('wlan0')
-        return result, stop
+        return result, stop, claim
 
     def test_ap_config_stops_nexmon_session(self):
-        result, stop = self._configure(has_session=True)
+        result, stop, claim = self._configure(has_session=True)
         self.assertTrue(result)
         stop.assert_called_once_with('wlan0')
+        claim.assert_called_once_with('wlan0')
 
     def test_ap_config_without_session_untouched(self):
-        result, stop = self._configure(has_session=False)
+        result, stop, claim = self._configure(has_session=False)
         self.assertTrue(result)
         stop.assert_not_called()
+        claim.assert_called_once_with('wlan0')
 
 
 if __name__ == '__main__':

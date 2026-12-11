@@ -137,6 +137,44 @@ class HashcatCracker:
                  'run will be very slow{W}' % megabytes)
         Color.pl('{!} {O}Try the smallest targeted list first ({C}--dict{W}){W}')
 
+    # Hashcat's .22000 input form: WPA*02*<pmkid>*<mac_ap>*...
+    _WPA_HASH_PREFIX = re.compile(r'WPA\*[0-9A-Fa-f]{2}\*')
+    # Short form printed live / by --show (no 'WPA*' prefix):
+    #   hashcat 7: <pmkid32>:<mac_ap>:<mac_sta>:<essid>:<password>
+    #   hashcat 6: <mac_ap>:<mac_sta>:<essid>:<password>
+    _V7_HASH_PREFIX = re.compile(r'(?<![0-9A-Fa-f])[0-9A-Fa-f]{32}:')
+    _V6_HASH_PREFIX = re.compile(r'(?<![0-9A-Fa-f])[0-9A-Fa-f]{12}:[0-9A-Fa-f]{12}:')
+
+    @classmethod
+    def extract_password(cls, line):
+        """Extract password from hashcat cracked-hash line."""
+        # Hashcat prints result in one of these short forms:
+        #  -- hashcat 7: <pmkid>:<mac_ap>:<mac_sta>:<essid>:<password>
+        #  -- hashcat 6: <mac_ap>:<mac_sta>:<essid>:<password>
+        #  -- Older / Run with `--show': WPA*02*<pmkid>*...:<password>
+        if not line or ':' not in line:
+            return None
+        line = line.rstrip('\r\n')
+        if cls._WPA_HASH_PREFIX.search(line):
+            min_colons = 1
+        elif cls._V7_HASH_PREFIX.search(line):
+            min_colons = 4
+        elif cls._V6_HASH_PREFIX.search(line):
+            min_colons = 3
+        else:
+            return None
+        if line.count(':') < min_colons:
+            return None
+        key = line.rsplit(':', 1)[-1]
+        # hashcat escapes non-printable/non-ASCII plains as $HEX[...].
+        if key.startswith('$HEX[') and key.endswith(']'):
+            try:
+                # just try to decode into utf-8
+                key = bytes.fromhex(key[5:-1]).decode('utf-8')
+            except (ValueError, UnicodeDecodeError):
+                pass
+        return key or None
+
     def _read_output(self):
         """Consume hashcat stdout; update status and capture cracked hash."""
         if not self.proc or not self.proc.pid.stdout:
@@ -154,13 +192,13 @@ class HashcatCracker:
                     continue
                 if line.startswith('STATUS\t'):
                     self._parse_status_line(line)
-                elif 'WPA*' in line and ':' in line:
-                    # Cracked hash line: <hash>:<password>. The hash itself
-                    # uses '*' as field separator, so rsplit on ':' is safe.
-                    self._result_key = line.rsplit(':', 1)[-1].strip()
-                else:
-                    self._stdout_tail.append(line)
-                    del self._stdout_tail[:-20]
+                    continue
+                key = self.extract_password(line)
+                if key is not None:
+                    self._result_key = key
+                    continue
+                self._stdout_tail.append(line)
+                del self._stdout_tail[:-20]
         except Exception as e:
             log_debug('HashcatCracker', f'Reader thread error: {e}')
 
@@ -587,12 +625,12 @@ class Hashcat(Dependency):
         if Hashcat.should_use_force():
             command.append('--force')
         stdout, _ = Process.call(command, timeout=30)
-        if not stdout or ':' not in stdout:
+        if not stdout:
             return None
-        for line in stdout.strip().split('\n'):
-            line = line.strip()
-            if 'WPA*' in line and ':' in line:
-                return line.rsplit(':', 1)[-1].strip()
+        for line in stdout.splitlines():
+            key = HashcatCracker.extract_password(line)
+            if key is not None:
+                return key
         return None
 
     @staticmethod
